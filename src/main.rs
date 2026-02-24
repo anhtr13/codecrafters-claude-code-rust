@@ -59,6 +59,23 @@ async fn request(client: &Client<OpenAIConfig>, messages: &[Value]) -> Result<Va
                             }
                         }
                     }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "Bash",
+                        "description": "Execute a shell command",
+                        "parameters": {
+                            "type": "object",
+                            "required": ["command"],
+                            "properties": {
+                                "command": {
+                                    "type": "string",
+                                    "description": "The command to execute"
+                                }
+                            }
+                        }
+                    }
                 }
             ]
         }))
@@ -99,29 +116,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let args: Value =
             serde_json::from_str(tool_call["function"]["arguments"].as_str().unwrap())?;
 
-        if name == "Read" {
-            let file_path = args["file_path"].as_str().unwrap();
-            let content = fs::read_to_string(file_path)?;
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": id,
-                "content": content
-            }));
-            response = request(&client, &messages).await?;
-            response_message = &response["choices"][0]["message"];
-            messages.push(response_message.clone());
-        } else if name == "Write" {
-            let file_path = args["file_path"].as_str().unwrap();
-            let content = args["content"].as_str().unwrap();
-            let mut file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(file_path)?;
-            write!(&mut file, "{content}")?;
-            recur = false;
-        } else {
-            recur = false;
+        match name {
+            "Read" => {
+                let file_path = args["file_path"].as_str().unwrap();
+                let content = fs::read_to_string(file_path)?;
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "content": content
+                }));
+                response = request(&client, &messages).await?;
+                response_message = &response["choices"][0]["message"];
+                messages.push(response_message.clone());
+            }
+            "Write" => {
+                let file_path = args["file_path"].as_str().unwrap();
+                let content = args["content"].as_str().unwrap();
+                let mut file = OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(file_path)?;
+                write!(&mut file, "{content}")?;
+                recur = false;
+            }
+            "Bash" => {
+                let command = args["command"].as_str().unwrap();
+                let (cmd, arg) = command.split_once(' ').unwrap();
+                let output = process::Command::new(cmd).arg(arg).output()?;
+                let content = if !output.stderr.is_empty() {
+                    output.stderr
+                } else {
+                    output.stdout
+                };
+                let content = str::from_utf8(&content).unwrap();
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "content": content
+                }));
+                response = request(&client, &messages).await?;
+                response_message = &response["choices"][0]["message"];
+                messages.push(response_message.clone());
+            }
+            _ => recur = false,
         }
     }
     if let Some(content) = response_message["content"].as_str() {
