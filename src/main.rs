@@ -1,7 +1,12 @@
 use async_openai::{Client, config::OpenAIConfig, error::OpenAIError};
 use clap::Parser;
 use serde_json::{Value, json};
-use std::{env, fs, process};
+use std::{
+    env,
+    fs::{self, OpenOptions},
+    io::Write,
+    process,
+};
 
 #[derive(Parser)]
 #[command(author, version, about)]
@@ -33,6 +38,27 @@ async fn request(client: &Client<OpenAIConfig>, messages: &[Value]) -> Result<Va
                             "required": ["file_path"]
                         }
                     }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "Write",
+                        "description": "Write content to a file",
+                        "parameters": {
+                            "type": "object",
+                            "required": ["file_path", "content"],
+                            "properties": {
+                                "file_path": {
+                                    "type": "string",
+                                    "description": "The path of the file to write to"
+                                },
+                                "content": {
+                                    "type": "string",
+                                    "description": "The content to write to the file"
+                                }
+                            }
+                        }
+                    }
                 }
             ]
         }))
@@ -60,33 +86,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // You can use print statements as follows for debugging, they'll be visible when running tests.
     eprintln!("Logs from your program will appear here!");
 
+    let mut recur = true;
     let mut messages: Vec<Value> = vec![json!({"role": "user", "content": args.prompt})];
     let mut response = request(&client, &messages).await?;
     let mut response_message = &response["choices"][0]["message"];
     messages.push(response_message.clone());
 
-    while let Some(tool_calls) = response_message["tool_calls"].as_array() {
+    while recur && let Some(tool_calls) = response_message["tool_calls"].as_array() {
         let tool_call = &tool_calls[0];
         let name = tool_call["function"]["name"].as_str().unwrap();
         let id = tool_call["id"].as_str().unwrap();
         let args: Value =
             serde_json::from_str(tool_call["function"]["arguments"].as_str().unwrap())?;
-        let mut content = "".to_string();
 
         if name == "Read" {
             let file_path = args["file_path"].as_str().unwrap();
-            content = fs::read_to_string(file_path)?;
+            let content = fs::read_to_string(file_path)?;
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": id,
+                "content": content
+            }));
+            response = request(&client, &messages).await?;
+            response_message = &response["choices"][0]["message"];
+            messages.push(response_message.clone());
+        } else if name == "Write" {
+            let file_path = args["file_path"].as_str().unwrap();
+            let content = args["content"].as_str().unwrap();
+            let mut file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(file_path)?;
+            write!(&mut file, "{content}")?;
+            recur = false;
+        } else {
+            recur = false;
         }
-
-        messages.push(json!({
-            "role": "tool",
-            "tool_call_id": id,
-            "content": content
-        }));
-
-        response = request(&client, &messages).await?;
-        response_message = &response["choices"][0]["message"];
-        messages.push(response_message.clone());
     }
     if let Some(content) = response_message["content"].as_str() {
         println!("{}", content);
