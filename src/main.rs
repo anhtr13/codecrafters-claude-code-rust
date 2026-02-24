@@ -76,6 +76,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let contents = fs::read_to_string(file_path)?;
             print!("{contents}");
         }
+    } else if let Some(content) = message["content"].as_str() {
+        println!("{}", content);
     }
 
     Ok(())
