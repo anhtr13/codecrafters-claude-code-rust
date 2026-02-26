@@ -105,65 +105,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut recur = true;
     let mut messages: Vec<Value> = vec![json!({"role": "user", "content": args.prompt})];
-    let mut response = request(&client, &messages).await?;
-    let mut response_message = &response["choices"][0]["message"];
-    messages.push(response_message.clone());
 
-    while recur && let Some(tool_calls) = response_message["tool_calls"].as_array() {
-        let tool_call = &tool_calls[0];
-        let name = tool_call["function"]["name"].as_str().unwrap();
-        let id = tool_call["id"].as_str().unwrap();
-        let args: Value =
-            serde_json::from_str(tool_call["function"]["arguments"].as_str().unwrap())?;
+    while recur {
+        let response = request(&client, &messages).await?;
+        let response_message = &response["choices"][0]["message"];
+        messages.push(response_message.clone());
 
-        match name {
-            "Read" => {
-                let file_path = args["file_path"].as_str().unwrap();
-                let content = fs::read_to_string(file_path)?;
-                messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": id,
-                    "content": content
-                }));
-                response = request(&client, &messages).await?;
-                response_message = &response["choices"][0]["message"];
-                messages.push(response_message.clone());
+        if let Some(tool_calls) = response_message["tool_calls"].as_array() {
+            let mut continue_recur = false;
+
+            for tool_call in tool_calls {
+                let name = tool_call["function"]["name"].as_str().unwrap();
+                let id = tool_call["id"].as_str().unwrap();
+                let args: Value =
+                    serde_json::from_str(tool_call["function"]["arguments"].as_str().unwrap())?;
+
+                match name {
+                    "Read" => {
+                        let file_path = args["file_path"].as_str().unwrap();
+                        let content = fs::read_to_string(file_path)?;
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": id,
+                            "content": content
+                        }));
+                        continue_recur = true;
+                    }
+                    "Write" => {
+                        let file_path = args["file_path"].as_str().unwrap();
+                        let content = args["content"].as_str().unwrap();
+                        let mut file = OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .truncate(true)
+                            .open(file_path)?;
+                        write!(&mut file, "{content}")?;
+                    }
+                    "Bash" => {
+                        let command = args["command"].as_str().unwrap();
+                        let (cmd, arg) = command.split_once(' ').unwrap();
+                        let output = process::Command::new(cmd).arg(arg).output()?;
+                        let content = if !output.stderr.is_empty() {
+                            output.stderr
+                        } else {
+                            output.stdout
+                        };
+                        let content = str::from_utf8(&content).unwrap();
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": id,
+                            "content": content
+                        }));
+                        continue_recur = true;
+                    }
+                    _ => {}
+                }
             }
-            "Write" => {
-                let file_path = args["file_path"].as_str().unwrap();
-                let content = args["content"].as_str().unwrap();
-                let mut file = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(file_path)?;
-                write!(&mut file, "{content}")?;
-                recur = false;
+            recur &= continue_recur;
+        } else {
+            if let Some(content) = response_message["content"].as_str() {
+                println!("{}", content);
             }
-            "Bash" => {
-                let command = args["command"].as_str().unwrap();
-                let (cmd, arg) = command.split_once(' ').unwrap();
-                let output = process::Command::new(cmd).arg(arg).output()?;
-                let content = if !output.stderr.is_empty() {
-                    output.stderr
-                } else {
-                    output.stdout
-                };
-                let content = str::from_utf8(&content).unwrap();
-                messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": id,
-                    "content": content
-                }));
-                response = request(&client, &messages).await?;
-                response_message = &response["choices"][0]["message"];
-                messages.push(response_message.clone());
-            }
-            _ => recur = false,
+            recur = false;
         }
-    }
-    if let Some(content) = response_message["content"].as_str() {
-        println!("{}", content);
     }
 
     Ok(())
